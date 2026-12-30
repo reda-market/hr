@@ -2834,7 +2834,7 @@ function slipHTML(l, mk) {
     + '<div class="ps-sign"><span>توقيع الموظف: ..................</span><span>توقيع الإدارة: ..................</span></div>'
     + '</div>';
 }
-function slipOpen(empId, mk) {
+function openSlip(empId, mk) {
   const e = empById(empId);
   if (!e) return;
   const l = payLines(mk).find(x => x.empId === empId) || payLine(e, mk, (getPayroll(mk) || {}).over ? getPayroll(mk).over[empId] : null);
@@ -3085,7 +3085,7 @@ const ACTIONS = {
     const pr = getPayroll(payMonth); if (!pr) return;
     confirmBox('فتح الشهر تاني', 'الشهر هيرجع مسير مبدئي وتقدر تعدل فيه من جديد.', 'افتح', () => { pr.status = 'draft'; pr.closedAt = null; save(); route(); toast('الشهر اتفتح'); });
   },
-  slipOpen(el) { slipOpen(el.dataset.id, el.dataset.month); },
+  slipOpen(id, el) { openSlip(id, (el && el.dataset && el.dataset.month) || payMonth); },
   slipPrint() { window.print(); },
   slipShare() {
     const l = window.__slip; if (!l) return;
