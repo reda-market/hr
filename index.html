@@ -234,6 +234,12 @@ table.tbl tfoot td{background:var(--surface-2);font-weight:800;border-top:1px so
 .kpi.accent .k-label,.kpi.accent .k-note{color:var(--accent-ink-soft)}
 .kpi.accent .k-value{color:#fff}
 
+/* tables that can be wider than a phone: scroll inside their own box, keep the name column pinned */
+.scroll-x{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
+.scroll-x>.tbl{min-width:520px}
+.scroll-x>.tbl th:first-child,.scroll-x>.tbl td:first-child{position:sticky;right:0;background:var(--card);z-index:2;box-shadow:-1px 0 0 var(--line)}
+.scroll-x>.tbl tr.total td:first-child{background:var(--surface-2)}
+
 /* ---------- modal ---------- */
 .overlay{position:fixed;inset:0;background:var(--overlay);display:none;align-items:center;justify-content:center;z-index:100;padding:20px}
 .overlay.open{display:flex}
@@ -1069,6 +1075,8 @@ function padRender(err) {
   d.innerHTML = Array.from({ length: n }, (_, i) => '<span class="pad-dot' + (err ? ' err' : (i < padState.digits.length ? ' f' : '')) + '"></span>').join('');
 }
 function padKey(k) {
+  k = (k == null) ? '' : String(k);
+  if (!/^[0-9]$/.test(k)) return;
   if (padState.digits.length >= 8) return;
   padState.digits += k; padRender();
   const box = $('#padErr'); if (box) box.textContent = '';
@@ -2448,12 +2456,12 @@ const ACTIONS = {
   impGoTimesheet() { if (IMP.days && IMP.days.length) tsState.empId = IMP.days[0].empId; go('timesheet'); },
   confirmYes() { const fn = window.__confirmFn; window.__confirmFn = null; closeModal(); if (fn) fn(); },
   punchOpen(id) { punchOpen(id); },
-  padKey(k) { padKey(k); },
-  padPunch(type, el) { padPunch(type, el.dataset.id); },
+  padKey(k, el) { padKey(el && el.dataset && el.dataset.k != null ? el.dataset.k : k); },
+  padPunch(type, el) { padPunch(el.dataset.type, el.dataset.id); },
   punchDone() { closeModal(); route(); },
   padClear() { padState.digits = ''; padRender(); },
   padBack() { padState.digits = padState.digits.slice(0, -1); padRender(); },
-  punchDo(type, el) { punchDo(el.dataset.id, type); },
+  punchDo(type, el) { punchDo(el.dataset.id, el.dataset.type); },
   clearDemo() {
     confirmBox('مسح البيانات التجريبية', 'هيتشال الشركة التجريبية بموظفيها وأقسامها وبصماتها وإجازاتها وعقودها، وتفضل ببرنامج فاضي تبدأ بيه بشركتك. متأكد؟', 'امسح التجريبي', () => {
       db = blankDB(); db.settings.demo = false; save(); renderShell(); go('employees'); toast('البرنامج فاضي وجاهز');
