@@ -830,8 +830,10 @@ function payLine(emp, mk, over) {
   const insRate = Number(db.settings.insRate) || 0;
   const taxRate = Number(db.settings.taxRate) || 0;
   const gross = base - absenceDed + otPay + bonus - lateDed;
-  const insAmt = (insOn && insRate > 0) ? (base * insRate / 100) : 0;
-  const taxAmt = (taxOn && taxRate > 0) ? (Math.max(0, gross) * taxRate / 100) : 0;
+  const insAll = insRate > 0 ? (base * insRate / 100) : 0;
+  const taxAll = taxRate > 0 ? (Math.max(0, gross) * taxRate / 100) : 0;
+  const insAmt = insOn ? insAll : 0;
+  const taxAmt = taxOn ? taxAll : 0;
   const adv = advOn ? advAll : 0;
   const otherDed = otherOn ? otherAll : 0;
   const net = gross - otherDed - adv - insAmt - taxAmt;
@@ -841,7 +843,7 @@ function payLine(emp, mk, over) {
     hours: st.hours, lateMin: st.lateMin, otMin: st.otMin,
     base, absenceDed, otPay, lateDed, bonus,
     otherDed, adv, advAll, otherAll, advCount: advList.length,
-    gross, insOn, taxOn, advOn, otherOn, insAmt, taxAmt, insRate, taxRate, net
+    gross, insOn, taxOn, advOn, otherOn, insAmt, taxAmt, insAll, taxAll, insRate, taxRate, net
   };
 }
 function payrollTotals(lines) {
@@ -2771,8 +2773,8 @@ function payDeductPanel(lines, closed) {
       + '<div class="bold mono" dir="ltr">' + money(l.net) + ' <span class="tiny muted" dir="rtl">' + esc(s.currency) + '</span></div></div>'
       + '<div class="tiny muted" style="margin-top:2px">الصافي بعد الخصومات · إجمالي قبل الخصم ' + money(l.gross || l.base) + '</div>'
       + '<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">'
-      + payChip(l, 'ins', l.insOn, l.insAmt || 0, insName)
-      + payChip(l, 'tax', l.taxOn, l.taxAmt || 0, taxName)
+      + payChip(l, 'ins', l.insOn, l.insAll || 0, insName)
+      + payChip(l, 'tax', l.taxOn, l.taxAll || 0, taxName)
       + payChip(l, 'adv', l.advOn, l.advAll || 0, 'سلفة')
       + payChip(l, 'other', l.otherOn, l.otherAll || 0, 'خصومات أخرى')
       + '</div></div>';
