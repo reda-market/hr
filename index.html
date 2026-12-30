@@ -2709,11 +2709,16 @@ function licHelp() {
 
 /* ---------- المرتبات ---------- */
 let payMonth = monthKey(todayISO());
+function payLines(mk) {
+  const pr = getPayroll(mk);
+  if (pr && pr.status === 'closed') return pr.lines;
+  return db.employees.filter(e => e.active).map(e => payLine(e, mk, (pr && pr.over) ? pr.over[e.id] : null));
+}
 function view_payroll() {
   const mk = payMonth;
   const pr = getPayroll(mk);
   const act = db.employees.filter(e => e.active);
-  const lines = (pr && pr.status === 'closed') ? pr.lines : act.map(e => payLine(e, mk, (pr && pr.over) ? pr.over[e.id] : null));
+  const lines = payLines(mk);
   const tot = payrollTotals(lines);
   const closed = pr && pr.status === 'closed';
   const rows = lines.map(l => {
@@ -2737,7 +2742,7 @@ function view_payroll() {
   return ''
     + '<div class="ts-head"><div class="month-nav"><button class="icon-btn" data-action="payMonth" data-d="-1">›</button><div class="m-label">' + monthLabel(mk) + '</div><button class="icon-btn" data-action="payMonth" data-d="1">‹</button></div>'
     + '<div class="row"><button class="btn btn-sm" data-action="payExport">تصدير CSV</button>'
-    + (closed ? '<button class="btn btn-sm" data-action="payReopen">فتح الشهر</button>' : '<button class="btn btn-sm btn-primary" data-action="payRun">' + (pr ? 'إعادة الحساب' : 'احسب المسير') + '</button>')
+    + (closed ? '<button class="btn btn-sm" data-action="payReopen">فتح الشهر</button>' : '<button class="btn btn-sm btn-primary" data-action="payRun">' + (pr ? 'إعادة الحساب' : 'احسب المسير') + '</button>' + (pr ? '<button class="btn btn-sm" data-action="payDelete">مسح المسير</button>' : ''))
     + '</div></div>'
     + (closed ? '<div class="demo-bar" style="background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-text)">الشهر ده معتمد ومقفول. أي تعديل في الحضور بعد كده مش بيغيّر المسير غير لو فتحته تاني.</div>' : '')
     + '<div class="kpi-grid" style="margin-bottom:14px">'
@@ -2832,8 +2837,7 @@ function slipHTML(l, mk) {
 function slipOpen(empId, mk) {
   const e = empById(empId);
   if (!e) return;
-  const pr = getPayroll(mk);
-  const l = pr ? (pr.lines.find(x => x.empId === empId) || payLine(e, mk)) : payLine(e, mk);
+  const l = payLines(mk).find(x => x.empId === empId) || payLine(e, mk, (getPayroll(mk) || {}).over ? getPayroll(mk).over[empId] : null);
   openModal({
     title: 'قسيمة ' + e.name,
     body: slipHTML(l, mk),
@@ -3071,6 +3075,12 @@ const ACTIONS = {
       pr.status = 'closed'; pr.closedAt = Date.now(); save(); route(); toast('تم اعتماد الشهر');
     });
   },
+  payDelete() {
+    const pr = getPayroll(payMonth); if (!pr || pr.status === 'closed') return;
+    confirmBox('مسح مسير ' + monthLabel(payMonth), 'هيتشال المسير المحفوظ والشهر يرجع حساب مبدئي. مش هيتمسح أي موظف ولا بصمة.', 'امسح المسير', () => {
+      db.payrolls = db.payrolls.filter(p => p.month !== payMonth); save(); route(); toast('المسير اتمسح');
+    });
+  },
   payReopen() {
     const pr = getPayroll(payMonth); if (!pr) return;
     confirmBox('فتح الشهر تاني', 'الشهر هيرجع مسير مبدئي وتقدر تعدل فيه من جديد.', 'افتح', () => { pr.status = 'draft'; pr.closedAt = null; save(); route(); toast('الشهر اتفتح'); });
@@ -3084,14 +3094,12 @@ const ACTIONS = {
     else { navigator.clipboard && navigator.clipboard.writeText(txt); toast('اتنسخت القسيمة كنص'); }
   },
   payPrintAll() {
-    const pr = getPayroll(payMonth);
-    const lines = pr ? pr.lines : db.employees.filter(e => e.active).map(e => payLine(e, payMonth));
+    const lines = payLines(payMonth);
     openModal({ title: 'قسايم ' + monthLabel(payMonth), body: lines.map(l => slipHTML(l, payMonth)).join('<div style="height:14px"></div>'),
       foot: '<button class="btn btn-primary" data-action="slipPrint">طباعة الكل</button><button class="btn" data-close="1">إغلاق</button>' });
   },
   payExport() {
-    const pr = getPayroll(payMonth);
-    const lines = pr ? pr.lines : db.employees.filter(e => e.active).map(e => payLine(e, payMonth));
+    const lines = payLines(payMonth);
     const rows = [['الموظف', 'الوظيفة', 'القسم', 'نوع الأجر', 'الأجر', 'أيام حضور', 'أيام غياب', 'إجازة/عيد', 'بدون أجر', 'ساعات', 'تأخير (د)', 'إضافي (د)', 'الأساسي', 'خصم غياب', 'إضافي', 'خصم تأخير', 'مكافأة', 'خصومات', 'سلفة', 'الصافي']];
     lines.forEach(l => rows.push([l.name, l.job, deptName(l.deptId), wageLabel(l.wageType), l.wage, l.present, l.absent, l.leave + l.holiday, l.unpaid, l.hours.toFixed(2), l.lateMin, l.otMin,
       l.base.toFixed(2), l.absenceDed.toFixed(2), l.otPay.toFixed(2), l.lateDed.toFixed(2), l.bonus.toFixed(2), l.otherDed.toFixed(2), l.adv.toFixed(2), l.net.toFixed(2)]));

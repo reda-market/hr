@@ -1,5 +1,5 @@
 /* حضور — service worker: network-first للصفحة، كاش برقم إصدار بيتغيّر مع كل نشر */
-const VERSION = 'hudoor-2026-12-30-11';
+const VERSION = 'hudoor-2026-12-30-12';
 const ASSETS = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
