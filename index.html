@@ -455,6 +455,9 @@ table.tbl tfoot td{background:var(--surface-2);font-weight:800;border-top:1px so
 </div>
 <input type="file" id="filePick" accept=".json,application/json" hidden>
 <script>
+/* ---------- إعدادات السحابة (تتظبط بعد إنشاء المشروع) ---------- */
+const SUPABASE_URL = 'https://jjepgsizhcpwgsjpsdrn.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_tpO_5VxXbaQooWnUiQDgnQ_I6NcDQXB';
 /* ============================================================
    الموارد البشرية — شركة: حضور، إجازات، عقود، ومرتبات
    ملف واحد، يشتغل من غير إنترنت، البيانات على الجهاز
@@ -529,6 +532,7 @@ function load() {
 function save() {
   try { localStorage.setItem(DB_KEY, JSON.stringify(db)); }
   catch (e) { STORAGE_OK = false; toast('مش قادر يحفظ على المتصفح ده. اعمل «حفظ نسخة» قبل ما تقفل.', true); }
+  if (typeof cloudScheduleSave === 'function') cloudScheduleSave();
 }
 
 /* ---------- بيانات تجريبية: شركة ---------- */
@@ -859,20 +863,23 @@ function svg(path, sz) { return '<svg width="' + (sz || 20) + '" height="' + (sz
 function viewDef(id) { return VIEWS.find(v => v.id === id) || VIEWS[0]; }
 
 function renderShell() {
-  $('#nav').innerHTML = VIEWS.map(v => '<button class="nav-item" data-nav="' + v.id + '">' + svg(v.icon) + '<span>' + v.label + '</span></button>').join('');
+  const shownViews = (typeof visibleViews === 'function') ? visibleViews() : VIEWS;
+  $('#nav').innerHTML = shownViews.map(v => '<button class="nav-item" data-nav="' + v.id + '">' + svg(v.icon) + '<span>' + v.label + '</span></button>').join('');
   $('#mnav').innerHTML = MOBILE_NAV.map(id => {
     if (id === 'more') return '<button class="mnav-item" data-action="moreSheet">' + svg('<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>', 19) + '<span>المزيد</span></button>';
     const v = viewDef(id);
     return '<button class="mnav-item" data-nav="' + id + '">' + svg(v.icon, 19) + '<span>' + v.label + '</span></button>';
   }).join('');
   $('#brandName').textContent = db.settings.companyName || 'حضور';
-  $('#sideFoot').textContent = STORAGE_OK ? 'البيانات محفوظة على الجهاز' : 'تحذير: المتصفح مش بيحفظ البيانات';
+  if (typeof cloudPaintFoot === 'function') cloudPaintFoot();
+  else $('#sideFoot').textContent = STORAGE_OK ? 'البيانات محفوظة على الجهاز' : 'تحذير: المتصفح مش بيحفظ البيانات';
 }
 
 let currentView = 'home';
 function route() {
   const h = (location.hash || '#/home').replace(/^#\/?/, '').split('?')[0] || 'home';
-  const v = viewDef(h);
+  let v = viewDef(h);
+  if (typeof visibleViews === 'function' && !visibleViews().some(x => x.id === v.id)) v = viewDef('home');
   currentView = v.id;
   $('#pageTitle').textContent = v.title;
   $('#pageSub').textContent = v.sub;
@@ -2244,6 +2251,284 @@ function impUndo(id) {
     save(); closeModal(); route(); toast('تم التراجع');
   });
 }
+/* ---------- السحابة: تسجيل الدخول والبيانات على السيرفر ---------- */
+const CLOUD_KEY = 'hudoor_cloud_v1';
+const CLOUD = {
+  ready: !!(typeof SUPABASE_URL === 'string' && SUPABASE_URL && typeof SUPABASE_ANON_KEY === 'string' && SUPABASE_ANON_KEY),
+  session: null,      // { access_token, refresh_token, user_id, email }
+  company: null,      // { id, name, role }
+  status: 'demo',     // demo | loading | signed-in | saving | conflict | error
+  version: 0,
+  lastSync: null,
+  err: '',
+  pending: false,
+  timer: null
+};
+
+function cloudBase() { return (SUPABASE_URL || '').replace(/\/+$/, ''); }
+
+function cloudSavedSession() {
+  try { const raw = localStorage.getItem(CLOUD_KEY); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
+}
+function cloudStoreSession(s) {
+  try {
+    if (s) localStorage.setItem(CLOUD_KEY, JSON.stringify(s));
+    else localStorage.removeItem(CLOUD_KEY);
+  } catch (e) {}
+}
+function cloudAuthed() { return !!(CLOUD.ready && CLOUD.session && CLOUD.session.access_token); }
+
+async function cloudFetch(path, opt) {
+  opt = opt || {};
+  const headers = Object.assign({
+    'apikey': SUPABASE_ANON_KEY,
+    'Content-Type': 'application/json'
+  }, opt.headers || {});
+  if (cloudAuthed() && !opt.anon) headers['Authorization'] = 'Bearer ' + CLOUD.session.access_token;
+  const res = await fetch(cloudBase() + path, {
+    method: opt.method || 'GET',
+    headers: headers,
+    body: opt.body ? JSON.stringify(opt.body) : undefined,
+    cache: 'no-store'
+  });
+  let body = null;
+  const text = await res.text();
+  try { body = text ? JSON.parse(text) : null; } catch (e) { body = text; }
+  if (!res.ok) {
+    const msg = (body && (body.message || body.error_description || body.msg || body.error)) || ('HTTP ' + res.status);
+    const err = new Error(msg);
+    err.status = res.status;
+    err.body = body;
+    throw err;
+  }
+  return body;
+}
+
+async function cloudSignIn(email, password) {
+  const out = await cloudFetch('/auth/v1/token?grant_type=password', {
+    method: 'POST', anon: true, body: { email: email, password: password }
+  });
+  CLOUD.session = {
+    access_token: out.access_token,
+    refresh_token: out.refresh_token,
+    user_id: out.user && out.user.id,
+    email: (out.user && out.user.email) || email
+  };
+  cloudStoreSession(CLOUD.session);
+  await cloudLoadCompany();
+  await cloudLoad();
+  return CLOUD.company;
+}
+
+async function cloudSignUp(email, password, companyName) {
+  const out = await cloudFetch('/auth/v1/signup', {
+    method: 'POST', anon: true, body: { email: email, password: password }
+  });
+  if (!out || !out.access_token) {
+    return { needsConfirm: true };
+  }
+  CLOUD.session = {
+    access_token: out.access_token,
+    refresh_token: out.refresh_token,
+    user_id: out.user && out.user.id,
+    email: (out.user && out.user.email) || email
+  };
+  cloudStoreSession(CLOUD.session);
+  await cloudFetch('/rest/v1/rpc/create_company', { method: 'POST', body: { p_name: companyName } });
+  await cloudLoadCompany();
+  await cloudLoad();
+  return { needsConfirm: false, company: CLOUD.company };
+}
+
+async function cloudLoadCompany() {
+  if (!cloudAuthed()) return null;
+  const rows = await cloudFetch('/rest/v1/memberships?select=company_id,role,companies(name)&user_id=eq.' + encodeURIComponent(CLOUD.session.user_id) + '&limit=1');
+  if (!rows || !rows.length) { CLOUD.company = null; return null; }
+  CLOUD.company = {
+    id: rows[0].company_id,
+    role: rows[0].role,
+    name: rows[0].companies ? rows[0].companies.name : 'شركتي'
+  };
+  return CLOUD.company;
+}
+
+async function cloudLoad() {
+  if (!cloudAuthed() || !CLOUD.company) return false;
+  CLOUD.status = 'loading';
+  const rows = await cloudFetch('/rest/v1/company_data?select=data,version&company_id=eq.' + encodeURIComponent(CLOUD.company.id));
+  const row = rows && rows[0];
+  const incoming = row && row.data && Object.keys(row.data).length ? row.data : null;
+  CLOUD.version = row ? Number(row.version) : 0;
+  if (incoming) {
+    db = Object.assign(blankDB(), incoming);
+    db.settings = Object.assign(blankDB().settings, db.settings || {});
+    ['departments', 'titles', 'shifts', 'employees', 'punches', 'leaves', 'holidays', 'contracts', 'docs', 'advances', 'adjusts', 'payrolls', 'imports'].forEach(k => { if (!Array.isArray(db[k])) db[k] = []; });
+    if (!db.overrides || typeof db.overrides !== 'object') db.overrides = {};
+    if (!db.codeMap || typeof db.codeMap !== 'object') db.codeMap = {};
+    db.settings.demo = false;
+  } else {
+    db = blankDB();
+    db.settings.demo = false;
+    db.settings.companyName = CLOUD.company.name || '';
+    await cloudSaveNow();
+  }
+  CLOUD.status = 'signed-in';
+  CLOUD.lastSync = Date.now();
+  return true;
+}
+
+async function cloudSaveNow() {
+  if (!cloudAuthed() || !CLOUD.company) return false;
+  const payload = JSON.parse(JSON.stringify(db));
+  CLOUD.status = 'saving';
+  try {
+    const v = await cloudFetch('/rest/v1/rpc/save_company_data', {
+      method: 'POST',
+      body: { p_company: CLOUD.company.id, p_data: payload, p_expected_version: CLOUD.version }
+    });
+    CLOUD.version = Number(v);
+    CLOUD.status = 'signed-in';
+    CLOUD.lastSync = Date.now();
+    CLOUD.pending = false;
+    return true;
+  } catch (e) {
+    if (String(e.message || '').indexOf('conflict') >= 0) {
+      CLOUD.status = 'conflict';
+      toast('حد تاني عدّل البيانات — بنجيب آخر نسخة', true);
+      try { await cloudLoad(); renderShell(); route(); } catch (e2) {}
+      return false;
+    }
+    CLOUD.status = 'error';
+    CLOUD.err = String(e.message || e);
+    toast('مش قادر يحفظ على السيرفر — البيانات محفوظة على الجهاز لحد ما النت يرجع', true);
+    return false;
+  }
+}
+
+function cloudScheduleSave() {
+  if (!cloudAuthed()) return;
+  CLOUD.pending = true;
+  clearTimeout(CLOUD.timer);
+  CLOUD.timer = setTimeout(() => { cloudSaveNow().then(() => { const f = $('#sideFoot'); if (f) cloudPaintFoot(); }); }, 900);
+}
+
+function cloudSignOut() {
+  CLOUD.session = null; CLOUD.company = null; CLOUD.version = 0; CLOUD.status = 'demo';
+  cloudStoreSession(null);
+  load(); renderShell(); route(); toast('خرجت — رجعت للنسخة التجريبية');
+}
+
+function cloudPaintFoot() {
+  const f = $('#sideFoot'); if (!f) return;
+  if (!CLOUD.ready) { f.textContent = 'البيانات على الجهاز — السحابة مش متظبطة'; return; }
+  if (!cloudAuthed()) { f.textContent = 'نسخة تجريبية — البيانات على الجهاز'; return; }
+  const who = (CLOUD.company ? CLOUD.company.name : '') + ' · ' + (CLOUD.company && CLOUD.company.role === 'employee' ? 'موظف' : 'مدير');
+  const st = CLOUD.status === 'saving' || CLOUD.pending ? 'بيحفظ…'
+    : CLOUD.status === 'error' ? 'مش متصل — محفوظ على الجهاز'
+    : CLOUD.status === 'conflict' ? 'اتحدّث من السيرفر'
+    : 'محفوظ على السيرفر';
+  f.textContent = who + ' · ' + st;
+}
+
+/* الأدوار: الموظف يشوف شاشته وتايم شيتـه وإجازاته بس */
+function visibleViews() {
+  const role = CLOUD.company ? CLOUD.company.role : 'manager';
+  if (role !== 'employee') return VIEWS;
+  const allow = ['home', 'clock', 'timesheet', 'leaves', 'account'];
+  return VIEWS.filter(v => allow.indexOf(v.id) >= 0);
+}
+
+/* ---------- شاشة الحساب ---------- */
+VIEWS.push({
+  id: 'account',
+  label: 'الحساب',
+  title: 'الحساب والسحابة',
+  sub: 'تسجيل الدخول وبيانات الشركة',
+  icon: '<circle cx="12" cy="8" r="3.6"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/>'
+});
+
+function cloudStatusCard() {
+  if (!CLOUD.ready) {
+    return '<div class="card card-pad"><div class="section-title">السحابة مش متظبطة</div>'
+      + '<div class="small muted" style="margin-top:6px">البرنامج شغال دلوقتي ببيانات على الجهاز. لما يتم ربط قاعدة البيانات، البيانات هتتحفظ على السيرفر وتفتح من أي موبايل.</div></div>';
+  }
+  if (!cloudAuthed()) {
+    return '<div class="card card-pad"><div class="section-title">إنت على النسخة التجريبية</div>'
+      + '<div class="small muted" style="margin-top:6px">البيانات اللي بتكتبها دلوقتي على الجهاز بس. سجّل دخول بحساب شركتك عشان تتحفظ على السيرفر وتفتح من أي جهاز.</div></div>';
+  }
+  const c = CLOUD.company || {};
+  return '<div class="card card-pad"><div class="section-title">' + esc(c.name || '') + '</div>'
+    + '<div class="row-between" style="margin-top:8px"><div class="small">الحساب</div><div class="small bold">' + esc(CLOUD.session.email) + '</div></div>'
+    + '<div class="row-between" style="margin-top:6px"><div class="small">الدور</div><div class="small bold">' + (c.role === 'employee' ? 'موظف' : 'مدير') + '</div></div>'
+    + '<div class="row-between" style="margin-top:6px"><div class="small">آخر حفظ</div><div class="small bold">' + (CLOUD.lastSync ? new Date(CLOUD.lastSync).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }) : '—') + '</div></div>'
+    + '<div class="row" style="margin-top:12px"><button class="btn btn-sm" data-action="cloudPull">حدّث من السيرفر</button>'
+    + '<button class="btn btn-sm btn-danger" data-action="cloudSignOut">خروج</button></div></div>';
+}
+
+function view_account() {
+  let html = cloudStatusCard();
+  if (CLOUD.ready && !cloudAuthed()) {
+    html += '<div class="card card-pad" style="margin-top:14px"><div class="section-title">دخول شركتك</div>'
+      + '<div class="form-grid" style="margin-top:10px">'
+      + '<label class="field"><span>الإيميل</span><input id="loginEmail" type="email" inputmode="email" autocomplete="username" dir="ltr"></label>'
+      + '<label class="field"><span>الباسورد</span><input id="loginPass" type="password" autocomplete="current-password" dir="ltr"></label>'
+      + '</div>'
+      + '<div class="row" style="margin-top:12px"><button class="btn btn-primary" data-action="cloudDoSignIn">دخول</button>'
+      + '<button class="btn" data-action="cloudDoSignUp">شركة جديدة</button></div>'
+      + '<div class="tiny muted" style="margin-top:10px">«شركة جديدة» بيعمل حساب مدير لشركتك على السيرفر. لو الشركة عندها حساب بالفعل، ادخل بالإيميل والباسورد بتاعك.</div></div>';
+  }
+  return html;
+}
+
+async function cloudDoSignIn() {
+  const email = ($('#loginEmail') || {}).value || '';
+  const pass = ($('#loginPass') || {}).value || '';
+  if (!email || !pass) { toast('اكتب الإيميل والباسورد', true); return; }
+  try {
+    toast('بندخل…');
+    await cloudSignIn(email.trim(), pass);
+    if (!CLOUD.company) { toast('الحساب ده مش مربوط بشركة', true); return; }
+    save(); renderShell(); go('home'); toast('أهلاً ' + (CLOUD.company.name || ''));
+  } catch (e) {
+    toast('الدخول مش ناجح: ' + (e.message || 'اتأكد من البيانات'), true);
+  }
+}
+
+async function cloudDoSignUp() {
+  const email = ($('#loginEmail') || {}).value || '';
+  const pass = ($('#loginPass') || {}).value || '';
+  const name = prompt('اسم الشركة؟', db.settings.companyName || '');
+  if (!email || !pass || !name) { toast('اكتب الإيميل والباسورد واسم الشركة', true); return; }
+  try {
+    const out = await cloudSignUp(email.trim(), pass, name);
+    if (out.needsConfirm) { toast('بعتنالك لينك تأكيد على الإيميل — أكّده وبعدها ادخل', true); return; }
+    save(); renderShell(); go('home'); toast('الشركة اتعملت');
+  } catch (e) {
+    toast('مش قادر أعمل الحساب: ' + (e.message || ''), true);
+  }
+}
+
+/* استرجاع الجلسة عند الفتح */
+async function cloudBoot() {
+  if (!CLOUD.ready) return false;
+  const saved = cloudSavedSession();
+  if (!saved || !saved.access_token) return false;
+  CLOUD.session = saved;
+  try {
+    await cloudLoadCompany();
+    if (!CLOUD.company) { cloudStoreSession(null); CLOUD.session = null; return false; }
+    await cloudLoad();
+    return true;
+  } catch (e) {
+    CLOUD.status = 'error';
+    CLOUD.err = String(e.message || e);
+    return false;
+  }
+}
+
+/* حفظ أخير لما الصفحة تتقفل */
+window.addEventListener('pagehide', () => { if (cloudAuthed() && CLOUD.pending) { cloudSaveNow(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && cloudAuthed()) { cloudPaintFoot(); } });
 
 /* ---------- المرتبات ---------- */
 let payMonth = monthKey(todayISO());
@@ -2444,6 +2729,10 @@ function toCSV(rows) { return rows.map(r => r.map(csvCell).join(',')).join('\r\n
 /* ---------- أفعال ---------- */
 const ACTIONS = {
   moreSheet,
+  cloudDoSignIn() { cloudDoSignIn(); },
+  cloudDoSignUp() { cloudDoSignUp(); },
+  cloudSignOut() { cloudSignOut(); },
+  cloudPull() { cloudLoad().then(ok => { if (ok) { renderShell(); route(); toast('اتحدّث من السيرفر'); } }).catch(() => toast('مش قادر يجيب البيانات', true)); },
   impChoose() { const f = $('#impFile'); if (f) f.click(); },
   impReset() { impReset(); route(); },
   impToMatch() { impToMatch(); },
@@ -2656,6 +2945,12 @@ load();
 renderShell();
 if (!location.hash) location.hash = '#/home';
 route();
+if (typeof cloudBoot === 'function') {
+  cloudBoot().then(ok => {
+    if (ok) { renderShell(); route(); toast('البيانات من السيرفر'); }
+    else { cloudPaintFoot(); }
+  }).catch(() => { cloudPaintFoot(); });
+}
 tickClock();
 setInterval(tickClock, 20000);
 window.addEventListener('hashchange', route);
