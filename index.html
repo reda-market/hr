@@ -2669,11 +2669,7 @@ function licActivate() {
     return;
   }
   licSaveCode(code);
-  // الكود بيسمّي الشركة: نطابق اسم الشركة في البرنامج مع الاسم اللي في الترخيص
-  if (r.name && db.settings.companyName !== r.name) {
-    db.settings.companyName = r.name;
-    save();
-  }
+  // اسم الشركة ملك الشركة نفسها: بنسجّل اسم الترخيص جنب الكود، ومش بنغيّر الاسم
   toast('تم تفعيل البرنامج لـ ' + r.name);
   renderShell();
   go('home');
