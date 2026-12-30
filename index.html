@@ -2415,6 +2415,7 @@ function cloudScheduleSave() {
 function cloudSignOut() {
   CLOUD.session = null; CLOUD.company = null; CLOUD.version = 0; CLOUD.status = 'demo';
   cloudStoreSession(null);
+  try { localStorage.removeItem(DB_KEY); } catch (e) {}
   load(); renderShell(); route(); toast('خرجت — رجعت للنسخة التجريبية');
 }
 
