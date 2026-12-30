@@ -511,7 +511,9 @@ function blankDB() {
       companyName: '', currency: 'ج.م', overtimeRate: 1.5, deductLate: true,
       absenceDivisor: 30, dayHours: 8, defaultStart: '09:00', defaultEnd: '17:00',
       workDays: [6, 0, 1, 2, 3, 4], annualDays: 21, sickDays: 14,
-      contractWarnDays: 60, docWarnDays: 30, demo: false, createdAt: Date.now()
+      contractWarnDays: 60, docWarnDays: 30,
+      insRate: 0, taxRate: 0, insName: 'تأمينات اجتماعية', taxName: 'ضريبة دخل',
+      demo: false, createdAt: Date.now()
     },
     departments: [], titles: [], shifts: [], employees: [], punches: [], overrides: {},
     leaves: [], holidays: [], contracts: [], docs: [],
@@ -804,7 +806,7 @@ function hourlyRateOf(emp) {
   if (emp.wageType === 'daily') return w / dh;
   return w / ((Number(db.settings.absenceDivisor) || 30) * dh);
 }
-function payLine(emp, mk) {
+function payLine(emp, mk, over) {
   const st = monthStats(emp, mk);
   const hr = hourlyRateOf(emp);
   const div = Number(db.settings.absenceDivisor) || 30;
@@ -815,20 +817,35 @@ function payLine(emp, mk) {
   const otPay = (st.otMin / 60) * hr * (Number(db.settings.overtimeRate) || 1.5);
   const lateDed = db.settings.deductLate ? st.lateMin * (hr / 60) : 0;
   const advList = advancesInMonth(emp.id, mk);
-  const adv = advList.reduce((s, a) => s + (Number(a.amount) || 0), 0);
+  const advAll = advList.reduce((s, a) => s + (Number(a.amount) || 0), 0);
   const adj = db.adjusts.filter(a => a.empId === emp.id && monthKey(a.date) === mk);
   const bonus = adj.filter(a => a.type === 'bonus').reduce((s, a) => s + (Number(a.amount) || 0), 0);
-  const otherDed = adj.filter(a => a.type === 'deduct').reduce((s, a) => s + (Number(a.amount) || 0), 0);
-  const net = base - absenceDed + otPay + bonus - lateDed - otherDed - adv;
+  const otherAll = adj.filter(a => a.type === 'deduct').reduce((s, a) => s + (Number(a.amount) || 0), 0);
+  /* التيكات: الافتراضي من الموظف نفسه، وأي تعديل قبل الحفظ بيتسجل في over */
+  const o = over || {};
+  const insOn = o.ins != null ? !!o.ins : !!emp.ins;
+  const taxOn = o.tax != null ? !!o.tax : !!emp.tax;
+  const advOn = o.adv != null ? !!o.adv : true;
+  const otherOn = o.other != null ? !!o.other : true;
+  const insRate = Number(db.settings.insRate) || 0;
+  const taxRate = Number(db.settings.taxRate) || 0;
+  const gross = base - absenceDed + otPay + bonus - lateDed;
+  const insAmt = (insOn && insRate > 0) ? (base * insRate / 100) : 0;
+  const taxAmt = (taxOn && taxRate > 0) ? (Math.max(0, gross) * taxRate / 100) : 0;
+  const adv = advOn ? advAll : 0;
+  const otherDed = otherOn ? otherAll : 0;
+  const net = gross - otherDed - adv - insAmt - taxAmt;
   return {
     empId: emp.id, name: emp.name, job: emp.job, deptId: emp.deptId, wageType: emp.wageType, wage: Number(emp.wage) || 0,
     present: st.present, absent: st.absent, leave: st.leave, unpaid: st.unpaid, holiday: st.holiday,
     hours: st.hours, lateMin: st.lateMin, otMin: st.otMin,
-    base, absenceDed, otPay, lateDed, bonus, otherDed, adv, net, advCount: advList.length
+    base, absenceDed, otPay, lateDed, bonus,
+    otherDed, adv, advAll, otherAll, advCount: advList.length,
+    gross, insOn, taxOn, advOn, otherOn, insAmt, taxAmt, insRate, taxRate, net
   };
 }
 function payrollTotals(lines) {
-  const t = { base: 0, absenceDed: 0, otPay: 0, lateDed: 0, bonus: 0, otherDed: 0, adv: 0, net: 0, count: lines.length };
+  const t = { base: 0, absenceDed: 0, otPay: 0, lateDed: 0, bonus: 0, otherDed: 0, adv: 0, insAmt: 0, taxAmt: 0, net: 0, count: lines.length };
   lines.forEach(l => Object.keys(t).forEach(k => { if (k !== 'count') t[k] += Number(l[k]) || 0; }));
   return t;
 }
@@ -1222,6 +1239,13 @@ function empForm(id) {
       + '<label class="field"><span>رصيد الإجازة السنوية (يوم)</span><input class="input" id="fAnnual" inputmode="numeric" value="' + (e ? (e.annualDays || db.settings.annualDays) : db.settings.annualDays) + '"></label>'
       + '<label class="field"><span>الرقم السري للبصمة (3-6 أرقام)</span><input class="input" id="fPin" inputmode="numeric" maxlength="6" value="' + esc(e ? e.pin : '') + '" placeholder="1234"></label>'
       + '<label class="field"><span>الحالة</span><select class="input" id="fActive"><option value="1"' + (!e || e.active ? ' selected' : '') + '>شغال</option><option value="0"' + (e && !e.active ? ' selected' : '') + '>موقوف</option></select></label>'
+      + '</div>'
+      + '<div class="card card-pad" style="margin-top:12px;box-shadow:none"><div class="section-title">الخصومات اللي بتتطبق على الموظف ده</div>'
+      + '<div class="tiny muted" style="margin-bottom:8px">من غير تيك، مفيش أي خصم. النسب نفسها بتتظبط في الإعدادات.</div>'
+      + '<label class="row" style="gap:8px;align-items:center;margin-bottom:8px"><input type="checkbox" id="fIns"' + (e && e.ins ? ' checked' : '') + ' style="width:20px;height:20px">'
+      + '<span class="small bold">' + esc(db.settings.insName || 'تأمينات اجتماعية') + '</span><span class="tiny muted">' + (Number(db.settings.insRate) > 0 ? 'النسبة ' + num(db.settings.insRate, 2) + '%' : 'مفيش نسبة متظبطة') + '</span></label>'
+      + '<label class="row" style="gap:8px;align-items:center"><input type="checkbox" id="fTax"' + (e && e.tax ? ' checked' : '') + ' style="width:20px;height:20px">'
+      + '<span class="small bold">' + esc(db.settings.taxName || 'ضريبة دخل') + '</span><span class="tiny muted">' + (Number(db.settings.taxRate) > 0 ? 'النسبة ' + num(db.settings.taxRate, 2) + '%' : 'مفيش نسبة متظبطة') + '</span></label>'
       + '</div>',
     foot: (e ? '<button class="btn btn-danger" data-action="empDel" data-id="' + e.id + '">حذف</button>' : '')
       + '<button class="btn btn-primary" data-action="empSave" data-id="' + (e ? e.id : '') + '">حفظ</button><button class="btn" data-close="1">إلغاء</button>'
@@ -1243,6 +1267,8 @@ function empSave(id) {
     wageType: $('#fType').value, wage, startDate: $('#fStart').value || todayISO(),
     shiftId: $('#fShift').value || '', pin,
     annualDays: Number($('#fAnnual').value) || Number(db.settings.annualDays) || 21,
+    ins: !!($('#fIns') && $('#fIns').checked),
+    tax: !!($('#fTax') && $('#fTax').checked),
     active: $('#fActive').value === '1'
   };
   if (id) Object.assign(empById(id), obj);
@@ -2685,7 +2711,7 @@ function view_payroll() {
   const mk = payMonth;
   const pr = getPayroll(mk);
   const act = db.employees.filter(e => e.active);
-  const lines = pr ? pr.lines : act.map(e => payLine(e, mk));
+  const lines = (pr && pr.status === 'closed') ? pr.lines : act.map(e => payLine(e, mk, (pr && pr.over) ? pr.over[e.id] : null));
   const tot = payrollTotals(lines);
   const closed = pr && pr.status === 'closed';
   const rows = lines.map(l => {
@@ -2695,6 +2721,7 @@ function view_payroll() {
       + '<td class="num small">' + money(l.base) + '</td>'
       + '<td class="num small" style="color:var(--accent-text)">' + (l.otPay ? '+' + money(l.otPay) : '—') + '</td>'
       + '<td class="num small" style="color:var(--danger)">' + (l.lateDed + l.absenceDed + l.otherDed ? '−' + money(l.lateDed + l.absenceDed + l.otherDed) : '—') + '</td>'
+      + '<td class="num small" style="color:var(--danger)">' + ((l.insAmt || 0) + (l.taxAmt || 0) ? '−' + money((l.insAmt || 0) + (l.taxAmt || 0)) : '—') + '</td>'
       + '<td class="num small" style="color:var(--warn)">' + (l.adv ? '−' + money(l.adv) : '—') + '</td>'
       + '<td class="num bold">' + money(l.net) + '</td>'
       + '<td><button class="btn btn-sm" data-action="slipOpen" data-id="' + l.empId + '" data-month="' + mk + '">قسيمة</button></td></tr>';
@@ -2717,13 +2744,63 @@ function view_payroll() {
     + '<div class="kpi"><div class="k-label">إضافي ومكافآت</div><div class="k-value">' + money(tot.otPay + tot.bonus) + '</div><div class="k-note">+ على المرتب</div></div>'
     + '<div class="kpi"><div class="k-label">خصم وسلف</div><div class="k-value">' + money(tot.lateDed + tot.absenceDed + tot.otherDed + tot.adv) + '</div><div class="k-note">− من المرتب</div></div>'
     + '</div>'
-    + '<div class="card only-wide"><div class="scroll-x"><table class="tbl"><thead><tr><th>الموظف</th><th>أيام</th><th>ساعات</th><th>الأساسي</th><th>إضافي</th><th>خصم/غياب</th><th>سلفة</th><th>الصافي</th><th></th></tr></thead><tbody>'
-    + (rows || '<tr><td colspan="9"><div class="empty">مفيش موظفين</div></td></tr>') + '</tbody>'
-    + '<tfoot><tr><td>الإجمالي</td><td class="num">—</td><td class="num">' + num(lines.reduce((s, l) => s + l.hours, 0), 1) + '</td><td class="num">' + money(tot.base) + '</td><td class="num">' + money(tot.otPay) + '</td><td class="num">' + money(tot.lateDed + tot.absenceDed + tot.otherDed) + '</td><td class="num">' + money(tot.adv) + '</td><td class="num">' + money(tot.net) + '</td><td></td></tr></tfoot></table></div></div>'
+    + payDeductPanel(lines, closed)
+    + '<div class="card only-wide"><div class="scroll-x"><table class="tbl"><thead><tr><th>الموظف</th><th>أيام</th><th>ساعات</th><th>الأساسي</th><th>إضافي</th><th>خصم/غياب</th><th>تأمينات/ضريبة</th><th>سلفة</th><th>الصافي</th><th></th></tr></thead><tbody>'
+    + (rows || '<tr><td colspan="10"><div class="empty">مفيش موظفين</div></td></tr>') + '</tbody>'
+    + '<tfoot><tr><td>الإجمالي</td><td class="num">—</td><td class="num">' + num(lines.reduce((s, l) => s + l.hours, 0), 1) + '</td><td class="num">' + money(tot.base) + '</td><td class="num">' + money(tot.otPay) + '</td><td class="num">' + money(tot.lateDed + tot.absenceDed + tot.otherDed) + '</td><td class="num">' + money((tot.insAmt || 0) + (tot.taxAmt || 0)) + '</td><td class="num">' + money(tot.adv) + '</td><td class="num">' + money(tot.net) + '</td><td></td></tr></tfoot></table></div></div>'
     + '<div class="only-phone"><div class="grid">' + (cards || '<div class="card"><div class="empty">مفيش موظفين</div></div>') + '</div></div>'
     + '<div class="row" style="margin-top:14px">'
     + (closed ? '' : '<button class="btn btn-primary" data-action="payClose">اعتماد الشهر وقفله</button>')
     + '<button class="btn" data-action="payPrintAll">طباعة كل القسايم</button></div>';
+}
+function payChip(l, kind, on, amount, label) {
+  const has = amount > 0;
+  const cls = 'btn btn-sm' + (on && has ? ' btn-primary' : '');
+  const txt = (on && has ? '✓ ' : (has ? '✗ ' : '— ')) + label + (has ? ' ' + money(amount) : '');
+  return '<button class="' + cls + '" data-action="payToggle" data-id="' + l.empId + '" data-kind="' + kind + '"'
+    + (has ? '' : ' disabled') + ' style="white-space:nowrap">' + txt + '</button>';
+}
+function payDeductPanel(lines, closed) {
+  const s = db.settings;
+  const insName = s.insName || 'تأمينات';
+  const taxName = s.taxName || 'ضريبة';
+  if (!lines.length) return '';
+  const cards = lines.map(l => {
+    return '<div class="card card-pad" style="padding:12px">'
+      + '<div class="row-between"><div class="bold small">' + esc(l.name) + '</div>'
+      + '<div class="bold mono" dir="ltr">' + money(l.net) + ' <span class="tiny muted" dir="rtl">' + esc(s.currency) + '</span></div></div>'
+      + '<div class="tiny muted" style="margin-top:2px">الصافي بعد الخصومات · إجمالي قبل الخصم ' + money(l.gross || l.base) + '</div>'
+      + '<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">'
+      + payChip(l, 'ins', l.insOn, l.insAmt || 0, insName)
+      + payChip(l, 'tax', l.taxOn, l.taxAmt || 0, taxName)
+      + payChip(l, 'adv', l.advOn, l.advAll || 0, 'سلفة')
+      + payChip(l, 'other', l.otherOn, l.otherAll || 0, 'خصومات أخرى')
+      + '</div></div>';
+  }).join('');
+  return '<div class="card card-pad" style="margin-bottom:14px"><div class="section-title">الخصومات — إنت اللي بتشيل التيك</div>'
+    + '<div class="tiny muted" style="margin-bottom:10px">' + (closed ? 'الشهر مقفول: افتحه الأول عشان تغيّر أي خصم.' : 'اضغط على أي خصم عشان تشيله أو ترجّعه. الصافي بيتحدّث في نفس اللحظة.') + '</div>'
+    + '<div class="grid" style="gap:10px">' + cards + '</div>'
+    + ((Number(s.insRate) > 0 || Number(s.taxRate) > 0) ? '' : '<div class="demo-bar" style="margin-top:10px;background:var(--warn-soft);border-color:var(--warn-line);color:var(--warn-ink)">النسب لسه صفر في الإعدادات، يعني التأمينات والضريبة مش هتتحسب. حدّد النسبة من الإعدادات الأول.</div>')
+    + '</div>';
+}
+function payToggle(empId, kind) {
+  const mk = payMonth;
+  const e = empById(empId);
+  if (!e) return;
+  let pr = getPayroll(mk);
+  if (!pr) pr = runPayroll(mk);
+  if (pr.status === 'closed') { toast('الشهر مقفول — افتحه الأول', true); return; }
+  pr.over = pr.over || {};
+  const cur = Object.assign({}, pr.over[empId] || {});
+  const before = payLine(e, mk, cur);
+  const nowOn = kind === 'ins' ? before.insOn : kind === 'tax' ? before.taxOn : kind === 'adv' ? before.advOn : before.otherOn;
+  cur[kind] = !nowOn;
+  pr.over[empId] = cur;
+  pr.lines = db.employees.filter(x => x.active).map(x => payLine(x, mk, pr.over[x.id]));
+  save();
+  route();
+  const after = (pr.lines.find(l => l.empId === empId) || {}).net || 0;
+  toast('الصافي بقى ' + money(after) + ' — كان ' + money(before.net));
 }
 function slipHTML(l, mk) {
   const s = db.settings;
@@ -2740,6 +2817,8 @@ function slipHTML(l, mk) {
     + (l.otPay ? '<tr><td>إضافي (' + num(l.otMin / 60, 1) + ' ساعة × ' + num(s.overtimeRate, 2) + ')</td><td class="num">+ ' + money(l.otPay) + '</td></tr>' : '')
     + (l.lateDed ? '<tr><td>خصم تأخير (' + l.lateMin + ' دقيقة)</td><td class="num">− ' + money(l.lateDed) + '</td></tr>' : '')
     + (l.bonus ? '<tr><td>مكافأة</td><td class="num">+ ' + money(l.bonus) + '</td></tr>' : '')
+    + (l.insAmt ? '<tr><td>' + esc(s.insName || 'تأمينات اجتماعية') + ' (' + num(l.insRate, 2) + '%)</td><td class="num">− ' + money(l.insAmt) + '</td></tr>' : '')
+    + (l.taxAmt ? '<tr><td>' + esc(s.taxName || 'ضريبة دخل') + ' (' + num(l.taxRate, 2) + '%)</td><td class="num">− ' + money(l.taxAmt) + '</td></tr>' : '')
     + (l.otherDed ? '<tr><td>خصومات أخرى</td><td class="num">− ' + money(l.otherDed) + '</td></tr>' : '')
     + (l.adv ? '<tr><td>سلفة (' + l.advCount + ')</td><td class="num">− ' + money(l.adv) + '</td></tr>' : '')
     + '</tbody></table>'
@@ -2767,6 +2846,7 @@ function slipText(l, mk) {
     + 'الأساسي: ' + money(l.base) + (l.absenceDed ? ' · خصم غياب: ' + money(l.absenceDed) : '')
     + (l.otPay ? ' · إضافي: +' + money(l.otPay) : '') + (l.lateDed ? ' · خصم تأخير: ' + money(l.lateDed) : '')
     + (l.bonus ? ' · مكافأة: +' + money(l.bonus) : '') + (l.adv ? ' · سلفة: ' + money(l.adv) : '')
+    + (l.insAmt ? ' · ' + (s.insName || 'تأمينات') + ': ' + money(l.insAmt) : '') + (l.taxAmt ? ' · ' + (s.taxName || 'ضريبة') + ': ' + money(l.taxAmt) : '')
     + '\nالصافي: ' + money(l.net) + ' ' + s.currency;
 }
 
@@ -2833,6 +2913,10 @@ function view_settings() {
     + '<label class="field"><span>تنبيه قبل انتهاء المستند (يوم)</span><input class="input" id="setDW" value="' + s.docWarnDays + '"></label>'
     + '<label class="field"><span>بداية اليوم الافتراضي</span><input class="input" type="time" id="setStart" value="' + s.defaultStart + '"></label>'
     + '<label class="field"><span>نهاية اليوم الافتراضي</span><input class="input" type="time" id="setEnd" value="' + s.defaultEnd + '"></label></div>'
+    + '<div class="sep"></div><div class="section-title">الخصومات (إنت اللي تحددها)</div>'
+    + '<p class="small muted" style="margin-top:0">مفيش نسبة افتراضية من عندنا. اكتب النسبة اللي بتشتغل بيها إنت، وراجعها مع محاسبك. لو سيبتها صفر، مفيش أي خصم بيتحسب.</p>'
+    + '<div class="form-grid"><label class="field"><span>' + esc(s.insName || 'تأمينات اجتماعية') + ' — النسبة %</span><input class="input" id="setInsRate" inputmode="decimal" value="' + (Number(s.insRate) || 0) + '"></label>'
+    + '<label class="field"><span>' + esc(s.taxName || 'ضريبة دخل') + ' — النسبة %</span><input class="input" id="setTaxRate" inputmode="decimal" value="' + (Number(s.taxRate) || 0) + '"></label></div>'
     + '<button class="btn btn-primary" data-action="setSave">حفظ الإعدادات</button></div>'
     + '<div class="card card-pad"><div class="section-title">نسخة احتياطية</div>'
     + '<p class="small muted" style="margin-top:0">البيانات محفوظة على الجهاز ده بس. احفظ نسخة كل فترة، ولو غيّرت الموبايل رجّعها من الملف.</p>'
@@ -2857,6 +2941,8 @@ function setSave() {
   s.deductLate = $('#setLate').value === '1';
   s.annualDays = Number($('#setAnnual').value) || 21;
   s.sickDays = Number($('#setSick').value) || 14;
+  s.insRate = Math.max(0, Number($('#setInsRate') && $('#setInsRate').value) || 0);
+  s.taxRate = Math.max(0, Number($('#setTaxRate') && $('#setTaxRate').value) || 0);
   s.contractWarnDays = Number($('#setCW').value) || 60;
   s.docWarnDays = Number($('#setDW').value) || 30;
   s.defaultStart = $('#setStart').value || '09:00';
@@ -2878,6 +2964,7 @@ function toCSV(rows) { return rows.map(r => r.map(csvCell).join(',')).join('\r\n
 /* ---------- أفعال ---------- */
 const ACTIONS = {
   moreSheet,
+  payToggle(id, el) { payToggle(id, el.dataset.kind); },
   licActivate() { licActivate(); },
   licHelp() { licHelp(); },
   cloudDoSignIn() { cloudDoSignIn(); },
