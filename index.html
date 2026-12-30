@@ -2540,8 +2540,9 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
    نفس نظام برنامج الكاشير: كود واحد، بيتوقّع بمفتاح خاص عند البائع،
    والبرنامج بيتحقق منه بمفتاح عام جوه الملف — يعني التفعيل بيشتغل من غير نت.
    صيغة الكود:  HR1.<payload base64url>.<signature base64url>
-   صيغة الـpayload (نص UTF-8، مفصول بـ|):
-     v1|<اسم الشركة>|<تاريخ الإصدار YYYY-MM-DD>|<app=hr>[|<تاريخ الانتهاء YYYY-MM-DD>]
+   صيغة الـpayload (نص UTF-8، مفصول بـ|، أربع خانات بالظبط):
+     hr1|hr|<اسم الشركة>|<تاريخ الإصدار YYYY-MM-DD>
+   مفيش رقم جهاز ومفيش تاريخ انتهاء: كود واحد لكل شركة.
 */
 const LIC_PREFIX = 'HR1';
 const LIC_APP = 'hr';
@@ -2568,7 +2569,7 @@ function licCheck(code) {
   const prefix = String(parts[0] || '').toUpperCase();
   if (prefix !== LIC_PREFIX) {
     if (prefix === 'POS1' || prefix === 'POS2') {
-      return { ok: false, reason: 'ده كود برنامج الكاشير — البرنامج ده محتاج كود «حضور» الخاص بالموارد البشرية.' };
+      return { ok: false, reason: 'ده كود برنامج الكاشير، مش برنامج الموارد البشرية.' };
     }
     return { ok: false, reason: 'ده مش كود تفعيل للبرنامج ده.' };
   }
@@ -2587,20 +2588,20 @@ function licCheck(code) {
   try { txt = new TextDecoder('utf-8').decode(payloadBytes); }
   catch (e) { txt = String.fromCharCode.apply(null, payloadBytes); }
   const f = String(txt).split('|');
-  if (f[0] !== 'v1' || f.length < 4) return { ok: false, reason: 'الكود ده بصيغة مش معروفة للنسخة دي. كلم اللي باعلك البرنامج.' };
-  const app = String(f[3] || '').trim().toLowerCase();
-  if (app && app !== LIC_APP) {
-    if (app === 'pos') return { ok: false, reason: 'الكود ده متعمل لبرنامج الكاشير مش للموارد البشرية.' };
+  const kind = String(f[0] || '').trim();
+  if (kind === 'v1') return { ok: false, reason: 'ده كود برنامج الكاشير مش برنامج الموارد البشرية.' };
+  if (kind !== 'hr1') return { ok: false, reason: 'الكود ده بصيغة مش معروفة للنسخة دي. كلم اللي باعلك البرنامج.' };
+  if (f.length !== 4) return { ok: false, reason: 'الكود ده بصيغة مش معروفة للنسخة دي. كلم اللي باعلك البرنامج.' };
+  const app = String(f[1] || '').trim().toLowerCase();
+  if (app !== LIC_APP) {
+    if (app === 'pos') return { ok: false, reason: 'ده كود برنامج الكاشير مش برنامج الموارد البشرية.' };
     return { ok: false, reason: 'الكود ده متعمل لبرنامج تاني.' };
   }
-  const name = String(f[1] || '').trim();
+  const name = String(f[2] || '').trim();
   if (!name) return { ok: false, reason: 'الكود مفيهوش اسم شركة. كلم اللي باعلك البرنامج.' };
-  const issued = String(f[2] || '').trim();
-  const exp = String(f[4] || '').trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(exp) && exp < licTodayISO()) {
-    return { ok: false, expired: true, reason: 'الكود ده انتهت صلاحيته في ' + exp + '. كلم اللي باعلك البرنامج.' };
-  }
-  return { ok: true, name: name, issued: issued, exp: exp, code: clean };
+  const issued = String(f[3] || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(issued)) return { ok: false, reason: 'تاريخ الإصدار في الكود مش مظبوط. كلم اللي باعلك البرنامج.' };
+  return { ok: true, name: name, issued: issued, exp: '', code: clean };
 }
 
 function licData() {
